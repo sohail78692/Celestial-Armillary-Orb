@@ -60,3 +60,7 @@ The whole app is one file, [`index.html`](index.html), laid out in this order:
 To change how it moves, edit the `joint(...)` lines in the assembly section. The last value is the speed, so `TAU / 74` means one turn every 74 seconds.
 
 On slower graphics hardware the page lowers its resolution a little to stay smooth.
+
+## Licence
+
+Released under the [MIT Licence](LICENSE). Three.js is also MIT licensed.
