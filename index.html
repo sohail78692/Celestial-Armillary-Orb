@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e11">
+<title>Celestial Armillary Orb</title>
+<style>
+  :root {
+    --ink: #ece4d6;
+    --ink-dim: #a9a79f;
+    --gold: #d9b06c;
+    --line: rgba(217, 176, 108, .26);
+    --panel: rgba(12, 15, 18, .74);
+    --ease: cubic-bezier(.22, .8, .24, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #0b0e11; color: var(--ink); }
+  body { font: 500 13px/1 "Segoe UI Variable Text", "Segoe UI", -apple-system, "Helvetica Neue", sans-serif; }
+
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; outline: none; }
+  #stage canvas:active { cursor: grabbing; }
+
+  .controls {
+    position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); translate: -50% 0;
+    display: flex; gap: 8px; align-items: center;
+  }
+  .segmented, .play, .zoom { background: var(--panel); border: 1px solid var(--line); border-radius: 22px; height: 44px; }
+  .segmented { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; }
+  .segmented::before {
+    content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
+    border-radius: 18px; background: var(--gold); transition: transform .45s var(--ease);
+  }
+  .segmented[data-view="orthographic"]::before { transform: translateX(100%); }
+  button { font: inherit; color: var(--ink-dim); background: none; border: 0; cursor: pointer; transition: color .2s; }
+  button:hover { color: var(--ink); }
+  button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .segmented button { position: relative; padding: 0 18px; border-radius: 18px; }
+  .segmented button[aria-pressed="true"] { color: #17120a; }
+  .play { width: 44px; display: grid; place-items: center; color: var(--gold); }
+  .play svg { width: 16px; height: 16px; fill: currentColor; }
+  .play .i-play, .play[data-paused="true"] .i-pause { display: none; }
+  .play[data-paused="true"] .i-play { display: block; }
+
+  .zoom { display: flex; padding: 0 4px; }
+  .zoom button { width: 38px; height: 42px; display: grid; place-items: center; color: var(--gold); border-radius: 18px; }
+  .zoom svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .zoom button:hover { color: var(--ink); }
+  @media (max-width: 480px) {
+    /* Pinch does the zooming here; keep only the way back. */
+    .zoom .step { display: none; }
+    .zoom { padding: 0 2px; }
+    .segmented button { padding: 0 13px; }
+  }
+
+  #notice {
+    position: fixed; inset: 0; display: grid; place-content: center; padding: 32px;
+    text-align: center; line-height: 1.6; font-size: 15px; pointer-events: none;
+  }
+  #notice[hidden] { display: none; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  @media (prefers-reduced-motion: reduce) { .segmented::before, button { transition: none; } }
+</style>
+</head>
+<body>
+<h1 class="sr">Celestial Armillary Orb</h1>
+<div id="stage"></div>
+
+<div class="controls">
+  <div class="segmented" id="views" role="group" aria-label="Camera view" data-view="perspective">
+    <button type="button" data-view="perspective" aria-pressed="true">Perspective</button>
+    <button type="button" data-view="orthographic" aria-pressed="false">Orthographic</button>
+  </div>
+  <div class="zoom" id="zoom" role="group" aria-label="Zoom">
+    <button type="button" class="step" data-zoom="out" aria-label="Zoom out" title="Zoom out (-)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+    <button type="button" data-zoom="reset" aria-label="Reset view" title="Reset view (0)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/><circle cx="8" cy="8" r="1.4"/></svg></button>
+    <button type="button" class="step" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg></button>
+  </div>
+  <button type="button" class="play" id="play" aria-label="Pause motion" title="Pause (Space)">
+    <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h3.4v12H3zM9.6 2H13v12H9.6z"/></svg>
+    <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.8 14 8 4 14.2z"/></svg>
+  </button>
+</div>
+
+<p id="notice" hidden></p>
+
+<script>
+  // Plain script, so it still runs if the Three.js modules cannot be fetched.
+  window.showNotice = (text) => {
+    const el = document.getElementById('notice');
+    el.textContent = text; el.hidden = false;
+  };
+  window.loadTimer = setTimeout(() => showNotice(
+    'Three.js has not loaded yet. It comes from cdn.jsdelivr.net, so check the connection and reload.'), 10000);
+</script>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+} }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+clearTimeout(window.loadTimer);
+document.getElementById('notice').hidden = true;
+
+const TAU = Math.PI * 2;
+const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Seeded random, so the scatter is the same on every load.
+let seed = 20417;
+const rand = (a = 0, b = 1) => {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return a + (b - a) * (((t ^ (t >>> 14)) >>> 0) / 4294967296);
+};
+
+/* ------------------------------------------------------------------ *
+ *  Layout: every ring lives in its own spherical shell, so no pose
+ *  of the gimbal can make two rings collide.
+ * ------------------------------------------------------------------ */
+const PEARL_R = 0.335;
+const CAGE_R  = 0.475;
+const RING1 = { R: 1.265, r: 0.125, segments: 48 };                 // shell 1.13 - 1.40
+const RING2 = { inner: 0.995, outer: 1.075, half: 0.062 };
+const RING3 = { R: 0.862, r: 0.078, segments: 54 };                 // shell 0.78 - 0.95
+const RING4 = { inner: 0.678, outer: 0.735, half: 0.046 };
+const RING5 = { inner: 0.565, outer: 0.618, half: 0.040 };
+
+/* ------------------------------------------------------------------ *
+ *  Renderer, scene, post
+ * ------------------------------------------------------------------ */
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+} catch (e) {
+  showNotice('This browser could not start WebGL, which the orb needs. Try turning on hardware acceleration.');
+  throw e;
+}
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const canvas = renderer.domElement;
+canvas.tabIndex = 0;
+canvas.setAttribute('role', 'img');
+canvas.setAttribute('aria-label', 'Rotating armillary orb: a glowing pearl inside five nested gold and obsidian rings. Drag to orbit in any direction, scroll to zoom, right-drag to pan when zoomed in.');
+document.getElementById('stage').appendChild(canvas);
+
+const scene = new THREE.Scene();
+
+/* ------------------------------------------------------------------ *
+ *  Procedural studio environment -> PMREM
+ * ------------------------------------------------------------------ */
+{
+  const studio = new THREE.Scene();
+  const room = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 32, 16),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      vertexShader: `varying vec3 vP; void main(){ vP = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `varying vec3 vP; void main(){
+        vec3 c = mix(vec3(.030,.026,.022), vec3(.075,.088,.105), smoothstep(-.7,.8,vP.y));
+        gl_FragColor = vec4(c, 1.0); }`
+    }));
+  studio.add(room);
+
+  const softbox = (dir, w, h, color, power) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide }));
+    m.position.set(...dir).normalize().multiplyScalar(10);
+    m.lookAt(0, 0, 0);
+    studio.add(m);
+  };
+  softbox([-6, 6, 7],   6.5, 5,   '#ffe3bd', 11);   // warm key
+  softbox([7, 1.5, 6],  1.4, 9,   '#ffd9ae', 5);    // front-right strip
+  softbox([-9, 0, 1],   1.0, 10,  '#ffe9cf', 5);    // left strip
+  softbox([7, 5, -6],   3.5, 8,   '#a9c8ff', 10);   // cool rim
+  softbox([-6, 1, -8],  2.0, 9,   '#9cbcf5', 6);    // cool rim, other shoulder
+  softbox([0, 10, 0],   5,   5,   '#fff3e2', 5);    // overhead
+  softbox([1, -9, 3],   7,   3,   '#e8b77a', 1.3);  // warm floor bounce
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(studio, 0.012).texture;
+  scene.environmentIntensity = 0.8;
+  pmrem.dispose();
+}
+
+/* ------------------------------------------------------------------ *
+ *  Three-point lighting (+ the pearl's own light)
+ * ------------------------------------------------------------------ */
+const key = new THREE.DirectionalLight('#ffe2bf', 2.3);
+key.position.set(-3.2, 4.2, 4.6);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -1.6, right: 1.6, top: 1.6, bottom: -1.6, near: 3, far: 11 });
+key.shadow.normalBias = 0.012;
+key.shadow.bias = -0.0004;
+key.shadow.radius = 3;
+const rim = new THREE.DirectionalLight('#8db4ff', 2.8);
+rim.position.set(4.5, 2.6, -4.6);
+const fill = new THREE.DirectionalLight('#c3d0e4', 0.55);
+fill.position.set(4.5, -1.2, 4);
+const pearlLight = new THREE.PointLight('#ffd2a4', 0.4, 3, 1.6);
+scene.add(key, rim, fill, pearlLight);
+
+/* ------------------------------------------------------------------ *
+ *  Materials
+ * ------------------------------------------------------------------ */
+const uTime = { value: 0 }, uPulse = { value: 0 };
+
+const NOISE = /* glsl */`
+  float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float vnoise(vec2 p){
+    vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+    return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y);
+  }`;
+
+// Highlights are capped before the multisample resolve; otherwise one very hot sample
+// swamps its pixel and thin gold edges turn into jagged sparkle.
+const tameHighlights = (s) => {
+  s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>',
+    'outgoingLight = clamp(outgoingLight, vec3(0.), vec3(2.6));\n#include <opaque_fragment>');
+};
+
+// Brushed antique gold. UVs are in world length (u along the ring, v across it),
+// so the brushing is long thin streaks that follow the metal.
+const brushedGold = new THREE.MeshPhysicalMaterial({
+  color: '#b89464', metalness: 1, roughness: 0.38, anisotropy: 0.55
+});
+brushedGold.onBeforeCompile = (s) => {
+  tameHighlights(s);
+  s.fragmentShader = s.fragmentShader
+    .replace('#include <common>', `#include <common>
+      ${NOISE}
+      float gBrush, gPatina;`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      {
+        vec2 q = vUv;
+        float w1 = 1.0 - smoothstep(0.25, 0.9, fwidth(q.y * 330.0));
+        float w2 = 1.0 - smoothstep(0.25, 0.9, fwidth(q.y * 850.0));
+        gBrush = (vnoise(vec2(q.x * 3.0, q.y * 330.0)) - .5) * w1
+               + (vnoise(vec2(q.x * 6.0 + 7.0, q.y * 850.0)) - .5) * w2;
+        gPatina = vnoise(q * vec2(4.0, 5.0) + 3.7) * .6 + vnoise(q * 15.0) * .4;
+        diffuseColor.rgb *= 1.0 + gBrush * .05;
+        diffuseColor.rgb *= mix(vec3(.86, .81, .74), vec3(1.06, 1.04, 1.0), smoothstep(.25, .75, gPatina));
+      }`)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = clamp(roughnessFactor + gBrush * .11 + (.5 - gPatina) * .12, .16, .8);`);
+};
+
+const wireGold = new THREE.MeshStandardMaterial({ color: '#c79f66', metalness: 1, roughness: 0.27 });
+const cageGold = new THREE.MeshStandardMaterial({ color: '#d2a86c', metalness: 1, roughness: 0.24 });
+const engraved = new THREE.MeshStandardMaterial({ color: '#1b120a', metalness: 0.5, roughness: 0.62 });
+
+// Matte stone body, with a tight clearcoat that only flashes on facet edges.
+const obsidian = new THREE.MeshPhysicalMaterial({
+  color: '#ffffff', vertexColors: true, metalness: 0, roughness: 0.46,
+  clearcoat: 0.5, clearcoatRoughness: 0.14, specularIntensity: 0.45
+});
+
+for (const m of [wireGold, cageGold, engraved, obsidian]) m.onBeforeCompile = tameHighlights;
+
+const pearlMat = new THREE.MeshPhysicalMaterial({
+  color: '#d9c5bc', metalness: 0, roughness: 0.24,
+  clearcoat: 1, clearcoatRoughness: 0.05,
+  iridescence: 1, iridescenceIOR: 1.42, iridescenceThicknessRange: [240, 240],
+  sheen: 0.4, sheenColor: new THREE.Color('#ffd3dc'), sheenRoughness: 0.4,
+  envMapIntensity: 0.9
+});
+pearlMat.onBeforeCompile = (s) => {
+  s.uniforms.uTime = uTime; s.uniforms.uPulse = uPulse;
+  s.vertexShader = s.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vObj;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = normalize(position);');
+  s.fragmentShader = s.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec3 vObj; uniform float uTime, uPulse;
+      ${NOISE}`)
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      {
+        vec3 vd = isOrthographic ? vec3(0., 0., 1.) : normalize(vViewPosition);
+        float ndv = clamp(dot(normal, vd), 0., 1.);
+        // Nacre: soft drifting layers whose hue depends on the viewing angle.
+        vec3 p = vObj * 2.1;
+        float n = vnoise(p.xy + p.z * .7 + uTime * .03) * .6 + vnoise(p.yz * 2.0 - uTime * .02 + 9.) * .4;
+        vec3 hue = .5 + .5 * cos(TAU_ * (ndv * .95 + n * .75 + vec3(.02, .36, .64)));
+        diffuseColor.rgb *= mix(vec3(1.), .45 + .85 * hue, .55 * (1. - ndv * .35));
+        // Warm light held inside: strongest where we look straight in.
+        totalEmissiveRadiance += vec3(1., .60, .36) * pow(ndv, 2.2) * (.07 + .13 * uPulse);
+        totalEmissiveRadiance += hue * vec3(1., .80, .86) * pow(1. - ndv, 2.4) * .22;
+      }`.replace('TAU_', '6.28318'));
+};
+
+/* ------------------------------------------------------------------ *
+ *  Geometry helpers
+ * ------------------------------------------------------------------ */
+class Builder {
+  constructor() { this.p = []; this.n = []; this.t = []; this.c = []; }
+  tri(a, b, c, na, nb, nc, ta, tb, tc, col) {
+    // Winding is corrected against the intended normal, so callers need not care.
+    const face = b.clone().sub(a).cross(c.clone().sub(a));
+    const flip = face.dot(na) < 0;
+    const V = flip ? [[a, na, ta], [c, nc, tc], [b, nb, tb]] : [[a, na, ta], [b, nb, tb], [c, nc, tc]];
+    for (const [p, n, t] of V) {
+      this.p.push(p.x, p.y, p.z); this.n.push(n.x, n.y, n.z);
+      this.t.push(t ? t[0] : 0, t ? t[1] : 0);
+      if (col) this.c.push(col, col, col * 1.06);
+    }
+  }
+  quad(a, b, c, d, na, nb, nc, nd, ta, tb, tc, td) {
+    this.tri(a, b, c, na, nb, nc, ta, tb, tc);
+    this.tri(a, c, d, na, nc, nd, ta, tc, td);
+  }
+  flat(a, b, c, outward, col) {
+    const n = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    if (n.dot(outward) < 0) n.negate();
+    this.tri(a, b, c, n, n, n, null, null, null, col);
+  }
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.t, 2));
+    if (this.c.length) g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    return g;
+  }
+}
+
+const solid = (geo, mat, parent) => {
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+};
+const instanced = (geo, mat, matrices, parent) => {
+  const m = new THREE.InstancedMesh(geo, mat, matrices.length);
+  matrices.forEach((x, i) => m.setMatrixAt(i, x));
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+};
+
+const UP = V3(0, 1, 0), Z = V3(0, 0, 1);
+const strut = (a, b, r) => {
+  const d = b.clone().sub(a), len = d.length();
+  return new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(.5),
+    new THREE.Quaternion().setFromUnitVectors(UP, d.divideScalar(len)), V3(r, len, r));
+};
+const at = (pos, dir, s = 1) => new THREE.Matrix4().compose(pos,
+  new THREE.Quaternion().setFromUnitVectors(UP, dir), typeof s === 'number' ? V3(s, s, s) : s);
+const polar = (r, a, z = 0) => V3(r * Math.cos(a), r * Math.sin(a), z);
+
+const strutGeo = new THREE.CylinderGeometry(1, 1, 1, 7, 1, true);
+const nodeGeo = new THREE.IcosahedronGeometry(1, 1);
+const rivetGeo = new THREE.SphereGeometry(1, 14, 7, 0, TAU, 0, Math.PI / 2);
+
+/* ------------------------------------------------------------------ *
+ *  Obsidian ring: a hexagonal torus split into a triangular lattice.
+ *  Each triangle is a raised, bevelled tile; each lattice edge a gold bar.
+ * ------------------------------------------------------------------ */
+function latticeRing({ R, r, segments: N }) {
+  const group = new THREE.Group(), M = 6;
+  const point = (i, j) => {
+    const a = TAU * (i + (((j % M) + M) % M % 2) * .5) / N, f = TAU * j / M;
+    return polar(R + r * Math.cos(f), a, r * Math.sin(f));
+  };
+  const tiles = new Builder(), bars = [], nodes = [];
+  const lift = r * .13, wire = r * .047;
+
+  const tile = (a, b, c) => {
+    const mid = a.clone().add(b).add(c).divideScalar(3);
+    const core = polar(R, Math.atan2(mid.y, mid.x));
+    const out = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    if (out.dot(mid.clone().sub(core)) < 0) out.negate();
+    const shade = rand(.004, .009);
+    tiles.flat(a, b, c, out, .004);
+    const base = [a, b, c].map(p => p.clone().lerp(mid, .09));
+    // A slightly uneven cut per tile, so neighbours catch the light at different moments.
+    const top = [a, b, c].map(p => p.clone().lerp(mid, .40).addScaledVector(out, lift * rand(.72, 1.28)));
+    for (let k = 0; k < 3; k++) {
+      const l = (k + 1) % 3;
+      tiles.flat(base[k], base[l], top[l], out, shade);
+      tiles.flat(base[k], top[l], top[k], out, shade);
+    }
+    tiles.flat(top[0], top[1], top[2], out, shade * 1.15);
+  };
+
+  for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) {
+    const odd = j % 2;
+    const a = point(i, j), b = point(i + 1, j);
+    // Row j+1 wraps to row 0, which is unshifted; M is even so the parity still alternates.
+    const c = point(i + (odd ? 1 : 0), j + 1), prev = point(i - 1 + (odd ? 1 : 0), j + 1);
+    tile(a, b, c);
+    tile(a, c, prev);
+    bars.push(strut(a, b, wire * 1.2), strut(a, c, wire), strut(a, prev, wire));
+    nodes.push(at(a, UP, wire * 1.75));
+  }
+  solid(tiles.build(), obsidian, group);
+  instanced(strutGeo, wireGold, bars, group);
+  instanced(nodeGeo, wireGold, nodes, group);
+  return group;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Gold band: chamfered rectangular section. Any of its faces can be
+ *  divided into angular cells carrying real recessed notches.
+ * ------------------------------------------------------------------ */
+function band({ inner, outer, half }, faces) {
+  const group = new THREE.Group(), c = Math.min(outer - inner, half) * .13;
+  const gold = new Builder(), dark = new Builder();
+  const lerp = THREE.MathUtils.lerp;
+
+  const FACE = {
+    front: { p: (a, s, d) => polar(lerp(inner + c, outer - c, s), a, half - d),   n: () => V3(0, 0, 1),        w: outer - inner },
+    back:  { p: (a, s, d) => polar(lerp(inner + c, outer - c, s), a, -half + d),  n: () => V3(0, 0, -1),       w: outer - inner },
+    outer: { p: (a, s, d) => polar(outer - d, a, lerp(-half + c, half - c, s)),   n: (a) => polar(1, a),       w: half * 2 },
+    inner: { p: (a, s, d) => polar(inner + d, a, lerp(-half + c, half - c, s)),   n: (a) => polar(-1, a),      w: half * 2 }
+  };
+
+  let vShift = 0;
+  for (const [name, F] of Object.entries(FACE)) {
+    const { cells = 144, notch = () => null } = faces[name] || {};
+    const list = Array.from({ length: cells }, (_, i) => notch(i));
+    // One set of cross-splits for the whole face keeps the mesh watertight.
+    const S = [...new Set([0, 1, ...list.flatMap(n => n ? [n.s0, n.s1] : [])])].sort((x, y) => x - y);
+    const uv = (a, s) => [a * outer, s * F.w + vShift];
+    const put = (B, a0, a1, s0, s1, d) => {
+      const n0 = F.n(a0), n1 = F.n(a1);
+      B.quad(F.p(a0, s0, d), F.p(a1, s0, d), F.p(a1, s1, d), F.p(a0, s1, d), n0, n1, n1, n0,
+        uv(a0, s0), uv(a1, s0), uv(a1, s1), uv(a0, s1));
+    };
+    const wall = (a0, s0, a1, s1, d, nrm) => gold.quad(
+      F.p(a0, s0, 0), F.p(a1, s1, 0), F.p(a1, s1, d), F.p(a0, s0, d), nrm, nrm, nrm, nrm,
+      uv(a0, s0), uv(a1, s1), [a1 * outer + d, s1 * F.w + vShift + d], [a0 * outer + d, s0 * F.w + vShift + d]);
+
+    list.forEach((n, i) => {
+      const w = TAU / cells, a = i * w;
+      const cuts = n ? [0, n.a, ...(n.b - n.a > .5 ? [(n.a + n.b) / 2] : []), n.b, 1] : [0, .5, 1];
+      for (let k = 0; k < cuts.length - 1; k++) for (let j = 0; j < S.length - 1; j++) {
+        const a0 = a + cuts[k] * w, a1 = a + cuts[k + 1] * w;
+        const cut = n && cuts[k] >= n.a && cuts[k + 1] <= n.b && S[j] >= n.s0 && S[j + 1] <= n.s1;
+        put(cut ? dark : gold, a0, a1, S[j], S[j + 1], cut ? n.depth : 0);
+      }
+      if (!n) return;
+      const a0 = a + n.a * w, a1 = a + n.b * w, am = (a0 + a1) / 2;
+      const tan = polar(1, am + Math.PI / 2);
+      const across = F.p(am, 1, 0).sub(F.p(am, 0, 0)).normalize();
+      wall(a0, n.s0, a0, n.s1, n.depth, tan);
+      wall(a1, n.s0, a1, n.s1, n.depth, tan.clone().negate());
+      const lo = (n.b - n.a > .5) ? [a0, am, a1] : [a0, a1];
+      for (let k = 0; k < lo.length - 1; k++) {
+        wall(lo[k], n.s0, lo[k + 1], n.s0, n.depth, across);
+        wall(lo[k], n.s1, lo[k + 1], n.s1, n.depth, across.clone().negate());
+      }
+    });
+    vShift += .37;
+  }
+
+  // Chamfers: the thin bright line on every edge.
+  const edge = (r0, z0, r1, z1, nr, nz) => {
+    const K = 288, n = (a) => V3(nr * Math.cos(a), nr * Math.sin(a), nz).normalize();
+    for (let i = 0; i < K; i++) {
+      const a0 = TAU * i / K, a1 = TAU * (i + 1) / K;
+      gold.quad(polar(r0, a0, z0), polar(r0, a1, z0), polar(r1, a1, z1), polar(r1, a0, z1),
+        n(a0), n(a1), n(a1), n(a0), [a0 * outer, 2], [a1 * outer, 2], [a1 * outer, 2 + c], [a0 * outer, 2 + c]);
+    }
+  };
+  for (const s of [1, -1]) {
+    edge(outer - c, s * half, outer, s * (half - c), 1, s);
+    edge(inner + c, s * half, inner, s * (half - c), -1, s);
+  }
+  solid(gold.build(), brushedGold, group);
+  if (dark.p.length) solid(dark.build(), engraved, group);
+  return group;
+}
+
+// Rectangular notches in runs of three, a rivet in every fourth cell; milled edges on the rim.
+function notchedRing(dim) {
+  const cells = 72, rimCells = 36;
+  const side = { cells, notch: (i) => i % 4 === 3 ? null : { a: .15, b: .85, s0: .27, s1: .73, depth: .014 } };
+  const ring = band(dim, {
+    front: side, back: side,
+    outer: { cells: rimCells, notch: () => ({ a: .17, b: .83, s0: .37, s1: .63, depth: .012 }) }
+  });
+  const rivets = [], mid = (dim.inner + dim.outer) / 2;
+  for (let i = 3; i < cells; i += 4) {
+    const a = TAU * (i + .5) / cells;
+    for (const s of [1, -1]) rivets.push(at(polar(mid, a, s * (dim.half - .001)), V3(0, 0, s), .0155));
+  }
+  for (let i = 0; i < rimCells; i++) {
+    const a = TAU * i / rimCells;
+    rivets.push(at(polar(dim.outer - .001, a), polar(1, a), .011));
+  }
+  instanced(rivetGeo, wireGold, rivets, ring);
+
+  const teeth = [], K = 300, q = new THREE.Quaternion();
+  for (let i = 0; i < K; i++) {
+    const a = TAU * i / K;
+    q.setFromAxisAngle(Z, a);
+    for (const s of [1, -1]) teeth.push(new THREE.Matrix4().compose(
+      polar(dim.outer + .001, a, s * dim.half * .74), q, V3(.009, .0115, dim.half * .3)));
+  }
+  instanced(new THREE.BoxGeometry(1, 1, 1), wireGold, teeth, ring);
+  return ring;
+}
+
+// Graduated scale, like the limb of an instrument: fine, 5th and 15th divisions.
+function graduatedRing(dim, divisions) {
+  const tick = (long, mid, short, base) => (i) => ({
+    a: i % 15 ? .37 : .30, b: i % 15 ? .63 : .70, depth: .007,
+    s0: base, s1: i % 15 === 0 ? long : i % 5 === 0 ? mid : short
+  });
+  const side = { cells: divisions, notch: tick(.88, .66, .42, .12) };
+  return band(dim, { front: side, back: side, outer: { cells: divisions, notch: tick(.9, .6, .36, .1) } });
+}
+
+// Pivot: collar, shaft and domed cap, running along +Y from the child ring to its parent.
+function pivotGeometry(from, to, r) {
+  const L = to - from, pt = (x, y) => new THREE.Vector2(x * r, y);
+  const g = new THREE.LatheGeometry([
+    pt(0, -.004), pt(1.7, -.004), pt(1.9, .002), pt(1.9, .010), pt(1.55, .015), pt(.8, .017),
+    pt(.8, L - .017), pt(1.55, L - .015), pt(1.9, L - .010), pt(1.9, L + .004), pt(0, L + .004)
+  ], 24);
+  return g.toNonIndexed().translate(0, from, 0);
+}
+function addPivots(parent, angle, from, to, r) {
+  const geo = pivotGeometry(from, to, r);
+  geo.computeVertexNormals();
+  for (const a of [angle, angle + Math.PI]) {
+    const m = solid(geo, wireGold, parent);
+    m.quaternion.setFromUnitVectors(UP, polar(1, a));
+  }
+}
+const addCaps = (parent, angle, radius, size, inward) => instanced(rivetGeo, wireGold,
+  [angle, angle + Math.PI].map(a => at(polar(radius, a), polar(inward ? -1 : 1, a), size)), parent);
+
+/* ------------------------------------------------------------------ *
+ *  Assembly: a true gimbal. Each ring hangs from pins in the ring
+ *  outside it and turns about that pin axis at its own rate.
+ * ------------------------------------------------------------------ */
+const orb = new THREE.Group();
+scene.add(orb);
+const joints = [];
+const joint = (group, parent, axis, start, speed) => {
+  parent.add(group);
+  joints.push({ group, axis: axis.normalize(), angle: start, speed });
+};
+
+const ring1 = latticeRing(RING1), ring2 = notchedRing(RING2), ring3 = latticeRing(RING3);
+const ring4 = graduatedRing(RING4, 180), ring5 = graduatedRing(RING5, 150);
+// Pin positions and start angles are solved together so the orb opens with every ring
+// tilted a different way and the pearl in clear view.
+const PIN2 = -1.712, PIN3 = 0.896, PIN4 = -3.105, PIN5 = -1.031;
+
+joint(ring1, orb,   V3(.16, 1, .05), 0,    -TAU / 210);
+joint(ring2, ring1, polar(1, PIN2),  1.115,  TAU / 74);
+joint(ring3, ring2, polar(1, PIN3),  1.307, -TAU / 58);
+joint(ring4, ring3, polar(1, PIN4),  1.748,  TAU / 42);
+joint(ring5, ring4, polar(1, PIN5),  1.204, -TAU / 31);
+
+const hexInner = ({ R, r }) => R - r;
+addPivots(ring1, PIN2, RING2.outer, hexInner(RING1), .021);
+addCaps(ring1, PIN2, RING1.R + RING1.r, .030);
+addPivots(ring2, PIN3, RING3.R + RING3.r, RING2.inner, .017);
+addPivots(ring3, PIN4, RING4.outer, hexInner(RING3), .015);
+addCaps(ring4, PIN4, RING4.inner, .017, true);
+addPivots(ring4, PIN5, RING5.outer, RING4.inner, .014);
+addCaps(ring4, PIN5, RING4.outer, .019);
+addCaps(ring5, PIN5, RING5.inner, .015, true);
+
+/* Geodesic cage: a frequency-2 icosphere, its edges drawn as great-circle arcs. */
+const cage = new THREE.Group();
+orb.add(cage);
+{
+  const pos = new THREE.IcosahedronGeometry(1, 1).attributes.position;
+  const nodes = new Map(), edges = new Map();
+  const id = (v) => {
+    const k = v.toArray().map(x => Math.round(x * 1e3) || 0).join();
+    if (!nodes.has(k)) nodes.set(k, v);
+    return k;
+  };
+  for (let i = 0; i < pos.count; i += 3) {
+    const t = [0, 1, 2].map(k => id(V3().fromBufferAttribute(pos, i + k).normalize()));
+    for (let k = 0; k < 3; k++) {
+      const e = [t[k], t[(k + 1) % 3]].sort();
+      edges.set(e.join('|'), e);
+    }
+  }
+  const wires = [], STEPS = 6;
+  for (const [a, b] of edges.values()) {
+    const A = nodes.get(a), B = nodes.get(b);
+    let prev = A.clone().multiplyScalar(CAGE_R);
+    for (let s = 1; s <= STEPS; s++) {
+      const next = A.clone().lerp(B, s / STEPS).normalize().multiplyScalar(CAGE_R);
+      wires.push(strut(prev, next, .0021));
+      prev = next;
+    }
+  }
+  instanced(strutGeo, cageGold, wires, cage);
+  instanced(nodeGeo, cageGold, [...nodes.values()].map(v => at(v.clone().multiplyScalar(CAGE_R), UP, .0098)), cage);
+}
+
+/* Pearl and its halo. */
+const pearl = solid(new THREE.SphereGeometry(PEARL_R, 96, 64), pearlMat, orb);
+pearl.castShadow = false;
+const halo = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.9), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uPulse },
+  vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2. - 1.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader: `varying vec2 vP; uniform float uPulse; void main(){
+    float d = length(vP), f = pow(max(0., 1. - d), 2.6);
+    gl_FragColor = vec4(vec3(1., .62, .34) * f * (.20 + .16 * uPulse), 1.); }`
+}));
+orb.add(halo);
+
+/* ------------------------------------------------------------------ *
+ *  Floating stars and micro orbits
+ * ------------------------------------------------------------------ */
+const starGeo = (() => {
+  const b = new Builder(), rimPts = [];
+  for (let i = 0; i < 8; i++) rimPts.push(polar(i % 2 ? .17 : 1, i * Math.PI / 4));
+  for (const s of [1, -1]) for (let i = 0; i < 8; i++)
+    b.flat(rimPts[i], rimPts[(i + 1) % 8], V3(0, 0, s * .16), V3(0, 0, s));
+  return b.build();
+})();
+const starMat = new THREE.MeshStandardMaterial({
+  color: '#e8bd78', metalness: 1, roughness: .3, emissive: '#c98a3c', emissiveIntensity: .55
+});
+const stars = [];
+for (const [x, y] of [[0, 1], [1, 0], [0, -1], [-1, 0]])
+  stars.push({ pos: V3(x, y, 0).multiplyScalar(1.53), size: .034, phase: rand(0, TAU), rate: .5, drift: .006 });
+while (stars.length < 46) {
+  const u = rand(-1, 1), a = rand(0, TAU), k = Math.sqrt(1 - u * u);
+  stars.push({
+    pos: V3(k * Math.cos(a), u, k * Math.sin(a)).multiplyScalar(rand(1.52, 2.15)),
+    size: rand(.008, .024), phase: rand(0, TAU), rate: rand(.4, 1.1), drift: rand(.01, .03)
+  });
+}
+const starMesh = new THREE.InstancedMesh(starGeo, starMat, stars.length);
+starMesh.frustumCulled = false;
+scene.add(starMesh);
+
+const microOrbits = [];
+{
+  const loop = new THREE.TorusGeometry(1, .02, 6, 64), bead = new THREE.IcosahedronGeometry(.11, 2);
+  const spots = [[-1.18, .86, .35], [.92, 1.2, -.3], [1.22, -.72, .5], [-.82, -1.26, .25], [-.5, .5, -1.5], [.7, -.3, 1.48], [.3, 1.0, 1.25]];
+  for (const s of spots) {
+    const g = new THREE.Group(), size = rand(.045, .075);
+    g.position.set(...s).setLength(rand(1.55, 1.68));
+    g.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3));
+    g.scale.setScalar(size);
+    const tracks = [[1, 0], [.66, 1.1]].map(([r, tilt]) => {
+      const t = new THREE.Group();
+      t.rotation.x = tilt; t.scale.setScalar(r);
+      const dot = new THREE.Mesh(bead, starMat);
+      t.add(new THREE.Mesh(loop, cageGold), dot);
+      g.add(t);
+      return { dot, rate: rand(.35, .8) * (rand() < .5 ? -1 : 1), phase: rand(0, TAU) };
+    });
+    g.add(new THREE.Mesh(bead, cageGold));
+    scene.add(g);
+    microOrbits.push({ g, tracks, spin: rand(.05, .14) });
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Background: charcoal radial gradient, dithered so it never bands
+ * ------------------------------------------------------------------ */
+const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, uniforms: { uAspect: { value: 1 } },
+  vertexShader: 'varying vec2 vP; void main(){ vP = position.xy; gl_Position = vec4(position.xy, 1., 1.); }',
+  fragmentShader: `varying vec2 vP; uniform float uAspect; ${NOISE}
+    void main(){
+      vec2 p = vP * vec2(max(uAspect, 1.), max(1. / uAspect, 1.)) - vec2(0., .06);
+      float t = smoothstep(0., 1.9, length(p));
+      vec3 c = mix(vec3(.040, .050, .060), vec3(.0052, .0062, .0078), pow(t, .72));
+      c *= 1. + (h21(gl_FragCoord.xy) - .5) * .09;
+      gl_FragColor = vec4(c, 1.); }`
+}));
+backdrop.frustumCulled = false;
+backdrop.renderOrder = -1000;
+scene.add(backdrop);
+
+/* ------------------------------------------------------------------ *
+ *  Cameras. OrbitControls always drives one real camera; while the view
+ *  changes, a third one flattens the lens so the switch has no jump.
+ * ------------------------------------------------------------------ */
+const FOV = 30, TAN = Math.tan(THREE.MathUtils.degToRad(FOV / 2)), ORTHO_DIST = 12, FLAT = .006;
+const NEAREST = .56, WIDEST = 2.2;   // closest camera distance from the centre; widest framing
+const persp = new THREE.PerspectiveCamera(FOV, 1, .1, 60);
+const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 40);
+const morph = new THREE.PerspectiveCamera(FOV, 1, .1, 60);
+const fitHeight = (aspect) => 1.86 * Math.max(1, .84 / aspect);   // half-height that frames the orb
+
+persp.position.set(-.46, .26, 1).setLength(fitHeight(innerWidth / innerHeight) / TAN);
+const controls = new OrbitControls(persp, canvas);
+Object.assign(controls, {
+  enableDamping: true, dampingFactor: .05, rotateSpeed: .8,
+  zoomSpeed: 2.6, zoomToCursor: true,          // zoom heads for whatever is under the pointer
+  minPolarAngle: .003, maxPolarAngle: Math.PI - .003
+});
+controls.update();
+const HOME = persp.quaternion.clone(), rel = V3();
+
+const offset = () => rel.copy(controls.object.position).sub(controls.target);
+const halfHeight = () => controls.object === persp ? offset().length() * TAN : ortho.top / ortho.zoom;
+function setHalfHeight(h) {
+  if (controls.object === persp) persp.position.copy(offset().setLength(h / TAN)).add(controls.target);
+  else { ortho.zoom = ortho.top / h; ortho.updateProjectionMatrix(); }
+}
+
+// Refreshed every frame, because the limits depend on where the viewer is.
+function updateLimits() {
+  const fit = fitHeight(aspect), room = Math.max(0, 1 - halfHeight() / fit);
+  // Zoomed in, the focus may roam over the orb; zooming out brings it back to the centre.
+  controls.maxTargetRadius = 1.4 * Math.min(1, room * 1.6);
+  controls.minZoom = 1 / WIDEST; controls.maxZoom = fit / (NEAREST * TAN);
+  if (controls.object === ortho) { controls.minDistance = 0; controls.maxDistance = Infinity; return; }
+  // Never let the camera enter the cage: stop where the line of sight leaves that sphere.
+  const o = offset().normalize(), b = controls.target.dot(o);
+  const d = b * b - controls.target.lengthSq() + NEAREST * NEAREST;
+  controls.minDistance = Math.max(NEAREST, d > 0 ? Math.sqrt(d) - b : 0);
+  controls.maxDistance = WIDEST * fit / TAN;
+}
+
+// OrbitControls reads camera.up only once, so it has to be told when up changes.
+function syncUp() {
+  controls._quat.setFromUnitVectors(controls.object.up, UP);
+  controls._quatInverse.copy(controls._quat).invert();
+}
+
+// OrbitControls stops dead above and below. When a drag pushes past that point, step to the
+// far side of the pole and flip "up": the picture is identical, and the drag carries on over.
+function passOverPole() {
+  const cam = controls.object, along = offset().dot(cam.up), c = along / rel.length();
+  const push = controls._sphericalDelta.phi, edge = Math.cos(.004);
+  if (!((c > edge && push < 0) || (c < -edge && push > 0))) return;
+  rel.addScaledVector(cam.up, -along).negate().addScaledVector(cam.up, along);
+  cam.position.copy(controls.target).add(rel);
+  cam.up.negate();
+  syncUp();
+}
+
+// Wheel steps go into a tank that drains over a few frames, so zooming glides.
+const stage = document.getElementById('stage');
+const wheel = { left: 0, x: 0, y: 0, relaying: false };
+stage.addEventListener('wheel', (e) => {
+  if (wheel.relaying) return;
+  e.preventDefault(); e.stopPropagation();
+  if (homing) return;
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 100 : 1) * (e.ctrlKey ? 8 : 1);
+  wheel.left += THREE.MathUtils.clamp(px, -600, 600);
+  wheel.x = e.clientX; wheel.y = e.clientY;
+}, { capture: true, passive: false });
+function drainWheel(dt) {
+  if (!wheel.left) return;
+  const part = reducedMotion || Math.abs(wheel.left) < .5 ? wheel.left : wheel.left * (1 - Math.exp(-dt * 11));
+  wheel.left -= part;
+  wheel.relaying = true;
+  canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: part, clientX: wheel.x, clientY: wheel.y, cancelable: true }));
+  wheel.relaying = false;
+}
+function zoomStep(dir) {
+  if (homing) return;
+  wheel.left -= dir * 260; wheel.x = innerWidth / 2; wheel.y = innerHeight / 2;
+}
+
+let homing = null;
+function goHome() {
+  wheel.left = 0;
+  controls.enabled = false;
+  homing = { t: reducedMotion ? 1 : 0, q: controls.object.quaternion.clone(), target: controls.target.clone(), h: halfHeight() };
+}
+function stepHome(dt) {
+  homing.t = Math.min(1, homing.t + dt / .9);
+  const e = 1 - Math.pow(1 - homing.t, 3), cam = controls.object, fit = fitHeight(aspect);
+  cam.quaternion.slerpQuaternions(homing.q, HOME, e);
+  cam.up.copy(UP).applyQuaternion(cam.quaternion);
+  controls.target.copy(homing.target).multiplyScalar(1 - e);
+  cam.position.set(0, 0, ORTHO_DIST).applyQuaternion(cam.quaternion).add(controls.target);
+  setHalfHeight(homing.h * Math.pow(fit / homing.h, e));
+  if (homing.t < 1) return;
+  homing = null;
+  cam.up.copy(UP);
+  syncUp();
+  controls._sphericalDelta.set(0, 0, 0); controls._panOffset.set(0, 0, 0);
+  controls.enabled = true;
+}
+
+function updateControls(dt) {
+  if (homing) return stepHome(dt);
+  updateLimits();
+  drainWheel(dt);
+  passOverPole();
+  controls.update();
+}
+
+let blend = 0, blendTarget = 0;   // 0 perspective, 1 orthographic
+const viewsEl = document.getElementById('views');
+function setView(view) {
+  const target = view === 'orthographic' ? 1 : 0;
+  if (target === blendTarget) return;
+  const h = halfHeight(), from = controls.object, to = target ? ortho : persp;
+  to.position.copy(offset().setLength(ORTHO_DIST)).add(controls.target);
+  to.quaternion.copy(from.quaternion);
+  to.up.copy(from.up);
+  controls.object = to;
+  setHalfHeight(h);
+  blendTarget = target;
+  if (reducedMotion) blend = target;
+  viewsEl.dataset.view = view;
+  for (const b of viewsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.view === view);
+}
+
+function activeCamera(dt) {
+  if (blend !== blendTarget) {
+    const step = dt / .95;
+    blend = blendTarget > blend ? Math.min(1, blend + step) : Math.max(0, blend - step);
+  }
+  if (blend === 0) {
+    // Near plane follows the zoom: tight when close, far out otherwise for depth precision.
+    persp.near = Math.max(.012, offset().length() - 3.6);
+    persp.updateProjectionMatrix();
+    return persp;
+  }
+  if (blend === 1) return ortho;
+  const e = blend * blend * (3 - 2 * blend);
+  const tan = THREE.MathUtils.lerp(TAN, FLAT, e), dist = halfHeight() / tan;
+  morph.fov = THREE.MathUtils.radToDeg(Math.atan(tan) * 2);
+  morph.aspect = aspect;
+  morph.near = Math.max(.012, dist - 3.6); morph.far = dist + 6;
+  morph.position.copy(offset().setLength(dist)).add(controls.target);
+  morph.quaternion.copy(controls.object.quaternion);
+  morph.updateProjectionMatrix();
+  return morph;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Post: multisampled HDR target, restrained bloom, tone mapping
+ * ------------------------------------------------------------------ */
+const composer = new EffectComposer(renderer,
+  new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+const renderPass = new RenderPass(scene, persp);
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), .22, .65, 1.0);
+// Bloom is only ever soft, so half resolution looks the same and costs far less.
+bloom.setSize = (w, h) => UnrealBloomPass.prototype.setSize.call(bloom, w / 2, h / 2);
+composer.addPass(renderPass);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+let aspect = 0;
+const quality = { scale: 1, previous: 1, before: 0, sum: 0, frames: 0, warmup: true, settled: false };
+function resize() {
+  const w = innerWidth, h = innerHeight, next = w / Math.max(1, h);
+  // Keep whatever zoom the viewer chose, relative to the new framing.
+  const zoom = aspect ? halfHeight() / fitHeight(aspect) : 1;
+  aspect = next;
+  const fit = fitHeight(aspect);
+  persp.aspect = aspect; persp.updateProjectionMatrix();
+  Object.assign(ortho, { top: fit, bottom: -fit, left: -fit * aspect, right: fit * aspect });
+  ortho.updateProjectionMatrix();
+  setHalfHeight(fit * zoom);
+  backdrop.material.uniforms.uAspect.value = aspect;
+  applyResolution();
+}
+function applyResolution() {
+  const dpr = Math.min(devicePixelRatio || 1, 2) * quality.scale;
+  renderer.setPixelRatio(dpr); renderer.setSize(innerWidth, innerHeight, false);
+  composer.setPixelRatio(dpr); composer.setSize(innerWidth, innerHeight);
+}
+
+// If frames run slow, step the resolution down. If a step does not help, the display
+// itself is capped (battery saver, 30 Hz), so undo it and stop trying.
+function watchFrameTime(ms) {
+  if (quality.settled || ms > 200) return;
+  quality.sum += ms;
+  if (++quality.frames < 60) return;
+  const mean = quality.sum / quality.frames;
+  quality.sum = quality.frames = 0;
+  if (quality.warmup) { quality.warmup = false; return; }
+  if (quality.before && mean > quality.before * .92) {
+    quality.scale = quality.previous; quality.settled = true;
+    applyResolution();
+  } else if (mean > 21 && quality.scale > .55) {
+    Object.assign(quality, { before: mean, previous: quality.scale, scale: quality.scale * .82 });
+    applyResolution();
+  } else quality.before = 0;
+}
+addEventListener('resize', resize);
+resize();
+
+/* ------------------------------------------------------------------ *
+ *  UI
+ * ------------------------------------------------------------------ */
+let paused = reducedMotion, flow = paused ? 0 : 1;   // flow eases, so pausing coasts to a stop
+const playEl = document.getElementById('play');
+function setPaused(p) {
+  paused = p;
+  playEl.dataset.paused = p;
+  playEl.setAttribute('aria-label', p ? 'Play motion' : 'Pause motion');
+  playEl.title = p ? 'Play (Space)' : 'Pause (Space)';
+}
+setPaused(paused);
+playEl.addEventListener('click', () => setPaused(!paused));
+viewsEl.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); });
+document.getElementById('zoom').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.zoom === 'reset') goHome(); else zoomStep(b.dataset.zoom === 'in' ? 1 : -1);
+});
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '+' || e.key === '=') return zoomStep(1);
+  if (e.key === '-') return zoomStep(-1);
+  if (e.key === '0') return goHome();
+  if (e.code !== 'Space' || e.repeat || e.target.closest?.('button')) return;
+  e.preventDefault();
+  setPaused(!paused);
+});
+
+/* ------------------------------------------------------------------ *
+ *  Frame loop
+ * ------------------------------------------------------------------ */
+const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), qz = new THREE.Quaternion(), p3 = V3(), s3 = V3();
+let last = performance.now(), t = 0;
+
+function animate(now) {
+  watchFrameTime(now - last);
+  const dt = Math.min(.05, Math.max(0, (now - last) / 1000));
+  last = now;
+  flow += ((paused ? 0 : 1) - flow) * (1 - Math.exp(-dt * 5));
+  if (paused && flow < .001) flow = 0;
+  const step = dt * flow;
+  t += step;
+
+  for (const j of joints) {
+    j.angle = (j.angle + j.speed * step) % TAU;
+    j.group.quaternion.setFromAxisAngle(j.axis, j.angle);
+  }
+  cage.rotation.set(.32, -t * .07, .12);
+
+  const pulse = .5 + .5 * Math.sin(t * 1.15);
+  uTime.value = t;
+  uPulse.value = pulse;
+  pearl.scale.setScalar(1 + .016 * (pulse - .5));
+  pearl.position.y = .012 * Math.sin(t * .6);
+  pearl.rotation.y = t * .06;
+  pearlLight.position.copy(pearl.position);
+  pearlLight.intensity = .24 + .26 * pulse;
+
+  updateControls(dt);
+  const camera = activeCamera(dt);
+  halo.quaternion.copy(camera.quaternion);
+  halo.position.copy(pearl.position);
+
+  stars.forEach((s, i) => {
+    const w = t * s.rate + s.phase;
+    p3.copy(s.pos).addScaledVector(UP, Math.sin(w * .6) * s.drift);
+    q.copy(camera.quaternion).multiply(qz.setFromAxisAngle(UP, Math.sin(w * .8) * .5));
+    s3.setScalar(s.size * (.82 + .3 * Math.sin(w * 1.7)));
+    starMesh.setMatrixAt(i, m4.compose(p3, q, s3));
+  });
+  starMesh.instanceMatrix.needsUpdate = true;
+
+  for (const o of microOrbits) {
+    o.g.rotation.y += o.spin * step;
+    for (const k of o.tracks) {
+      const a = t * k.rate + k.phase;
+      k.dot.position.set(Math.cos(a), Math.sin(a), 0);
+    }
+  }
+
+  renderPass.camera = camera;
+  composer.render(dt);
+}
+renderer.setAnimationLoop(animate);
+</script>
+</body>
+</html>
